@@ -6,5 +6,6 @@
   "client": "",
   "clientArguments": "",
   "server": "yggdrasil.home.mikthebug.se",
-  "askForFolders": true
+  "askForFolders": true,
+  "gameVersion": "7.0.118.46"
 }

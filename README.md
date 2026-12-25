@@ -20,6 +20,7 @@ What the shard is, and how to get an invitation: https://yggdrasil.home.mikthebu
 1. Download the file for your system from Releases, and unpack it into a folder of its own.
 2. Start `YggdrasilUpdater.exe` (Windows) or `./YggdrasilUpdater` (Linux).
 3. The first time, it may ask where Ultima Online and ClassicUO are. Paste the folder paths. It remembers them.
+   If your game is older than the shard's, it says so: let Ultima Online's own patcher finish, then try again.
 
 Windows may warn that the program is from an unknown publisher, because it isn't signed with a paid certificate. Only run it
 if you downloaded it from this page. The release lists a SHA-256 sum you can compare with.

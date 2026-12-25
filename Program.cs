@@ -34,7 +34,7 @@ public static class Program
             }
         }
 
-        Console.WriteLine("Yggdrasil updater");
+        Console.WriteLine("Yggdrasil updater 1.0.1");
         if (!File.Exists(configPath))
         {
             return Finish($"{configPath} is missing. It comes with the updater.", 1, wait);
@@ -43,7 +43,12 @@ public static class Program
         UpdaterConfig config;
         try
         {
-            PlayerSetup.Run(configPath, baseDirectory, wait && !Console.IsInputRedirected ? Ask : _ => null, Console.Out);
+            var problem = PlayerSetup.Run(configPath, baseDirectory, wait && !Console.IsInputRedirected ? Ask : _ => null, Console.Out);
+            if (problem != null)
+            {
+                return Finish("Nothing was changed. Start the updater again when Ultima Online is ready.", 1, wait);
+            }
+
             config = UpdaterConfig.Load(configPath);
         }
         catch (Exception e) when (e is System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
@@ -74,6 +79,11 @@ public static class Program
         }
 
         var client = Path.GetFullPath(Path.Combine(baseDirectory, config.Client));
+        if (PlayerSetup.ClientProblem(client) is { } clientProblem)
+        {
+            return Finish($"The game could not be started. {clientProblem}", 1, wait);
+        }
+
         var start = new ProcessStartInfo
         {
             WorkingDirectory = Path.GetDirectoryName(client)!,

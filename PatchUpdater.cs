@@ -26,6 +26,7 @@ public sealed class UpdaterConfig
     public string ClientArguments { get; init; } = "";
     public string Server { get; init; } = "";
     public string Port { get; init; } = "2593";
+    public string GameVersion { get; init; } = "";
 
     public static UpdaterConfig Load(string path)
     {
@@ -43,7 +44,8 @@ public sealed class UpdaterConfig
             Client = Get("client", ""),
             ClientArguments = Get("clientArguments", ""),
             Server = Get("server", ""),
-            Port = Get("port", "2593")
+            Port = Get("port", "2593"),
+            GameVersion = Get("gameVersion", "")
         };
     }
 }
