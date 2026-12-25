@@ -1,0 +1,10 @@
+{
+  "patchUrl": "https://yggdrasil.home.mikthebug.se/patch/patch.json",
+  "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEB3vN8wALRIVeoBH+Zbkwdo15+ryo0StJkkRYJ501ko66qbWmqhAMq+vmlOQt+oFYOGkYvSlUqWBSn2VvcENgpA==",
+  "ultimaOnlineDirectory": "",
+  "outputDirectory": "YggdrasilPatch",
+  "client": "",
+  "clientArguments": "",
+  "server": "yggdrasil.home.mikthebug.se",
+  "askForFolders": true
+}
