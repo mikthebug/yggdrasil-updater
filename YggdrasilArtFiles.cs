@@ -13,6 +13,7 @@ namespace Server.Yggdrasil.MapPatch;
 // - Item art and gump art encoders (UO's run-length formats, 15-bit colour, 0 = transparent).
 // - tiledata.mul: one 41-byte item entry per new item, written in place.
 // - animdata.mul: one 68-byte entry per animation (spell effects), written in place.
+// - anim.mul, anim.idx and mobtypes.txt: creatures of our own, all added at the end.
 // - ClassicUO's buff table (Data/Client/buff.txt): the client's own 189 icons, then ours.
 public static class YggdrasilArtFiles
 {
@@ -423,6 +424,132 @@ public static class YggdrasilArtFiles
         var temp = outPath + ".tmp";
         File.WriteAllBytes(temp, bytes);
         File.Move(temp, outPath, true);
+    }
+
+    // ---- creatures ----
+
+    public const string CreatureDataName = "anim.mul";
+    public const string CreatureIndexName = "anim.idx";
+    public const string CreatureTypesName = "mobtypes.txt";
+
+    public const int CreatureIndexSize = 12;
+    public const int CreatureBlocks = 110; // a monster's 22 actions in 5 directions
+
+    // Worn and held things are kept in the same files, but as people move: 35 actions in 5 directions, in
+    // the part of anim.idx that starts at number 400.
+    public const int EquipmentBlocks = 175;
+    private const int FirstEquipment = 400;
+    private const int EquipmentStart = 35000;
+
+    public static bool IsEquipment(int body) => body is >= FirstEquipment and < 1000;
+
+    public static int BlocksOf(int body) => IsEquipment(body) ? EquipmentBlocks : CreatureBlocks;
+
+    public static int FirstBlock(int body) =>
+        IsEquipment(body) ? EquipmentStart + (body - FirstEquipment) * EquipmentBlocks : body * CreatureBlocks;
+
+    // A creature's pictures as kept in git: a count, then (block, length, bytes). A block is action * 5 + direction, its
+    // bytes as they stand in anim.mul.
+    public static List<(int Block, byte[] Data)> ReadCreature(byte[] file, int maxBlocks = CreatureBlocks)
+    {
+        var blocks = new List<(int, byte[])>();
+        var count = BinaryPrimitives.ReadInt32LittleEndian(file);
+        var p = 4;
+        for (var i = 0; i < count; i++)
+        {
+            var block = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(p));
+            var length = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(p + 4));
+            p += 8;
+            if (block < 0 || block >= maxBlocks || length <= 0 || length > file.Length - p)
+            {
+                throw new InvalidDataException("The creature file is damaged.");
+            }
+
+            blocks.Add((block, file.AsSpan(p, length).ToArray()));
+            p += length;
+        }
+
+        return blocks;
+    }
+
+    // Copies the three stock files and adds our creatures: pictures at the end of anim.mul, their places in anim.idx (made
+    // longer as needed) and a MONSTER line each in mobtypes.txt. A number the client already uses is refused.
+    public static void PatchCreatures(
+        string stockData, string stockIndex, string stockTypes, string outFolder,
+        IReadOnlyList<(int Body, List<(int Block, byte[] Data)> Blocks)> creatures
+    )
+    {
+        var types = File.ReadAllBytes(stockTypes);
+        var listed = new HashSet<string>();
+        foreach (var line in Encoding.Latin1.GetString(types).Split('\n'))
+        {
+            var parts = line.Split((char[])null, 2, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 0)
+            {
+                listed.Add(parts[0]);
+            }
+        }
+
+        var index = File.ReadAllBytes(stockIndex);
+        var stockLength = index.Length;
+        foreach (var (body, _) in creatures)
+        {
+            var start = FirstBlock(body) * CreatureIndexSize;
+            var size = BlocksOf(body) * CreatureIndexSize;
+            var used = listed.Contains($"{body}");
+            for (var p = start; !used && p < start + size && p + 8 <= stockLength; p += CreatureIndexSize)
+            {
+                used = BinaryPrimitives.ReadInt32LittleEndian(index.AsSpan(p)) != -1 &&
+                       BinaryPrimitives.ReadInt32LittleEndian(index.AsSpan(p + 4)) > 0;
+            }
+
+            if (used)
+            {
+                throw new InvalidDataException($"number {body} is already used.");
+            }
+
+            var end = start + size;
+            if (index.Length < end)
+            {
+                var old = index.Length;
+                Array.Resize(ref index, end);
+                index.AsSpan(old).Fill(0xFF); // -1: nothing here
+            }
+        }
+
+        var dataOut = Path.Combine(outFolder, CreatureDataName);
+        var indexOut = Path.Combine(outFolder, CreatureIndexName);
+        var typesOut = Path.Combine(outFolder, CreatureTypesName);
+        File.Copy(stockData, dataOut + ".tmp", true);
+        using (var stream = new FileStream(dataOut + ".tmp", FileMode.Open, FileAccess.ReadWrite))
+        {
+            stream.Position = stream.Length;
+            foreach (var (body, blocks) in creatures)
+            {
+                foreach (var (block, data) in blocks)
+                {
+                    var entry = index.AsSpan((FirstBlock(body) + block) * CreatureIndexSize, CreatureIndexSize);
+                    BinaryPrimitives.WriteInt32LittleEndian(entry, checked((int)stream.Position));
+                    BinaryPrimitives.WriteInt32LittleEndian(entry[4..], data.Length);
+                    BinaryPrimitives.WriteInt32LittleEndian(entry[8..], 0);
+                    stream.Write(data);
+                }
+            }
+        }
+
+        File.WriteAllBytes(indexOut + ".tmp", index);
+        using (var stream = File.Create(typesOut + ".tmp"))
+        {
+            stream.Write(types);
+            foreach (var (body, _) in creatures)
+            {
+                stream.Write(Encoding.ASCII.GetBytes($"\r\n{body}\t{(IsEquipment(body) ? "EQUIPMENT" : "MONSTER")}\t0\r\n"));
+            }
+        }
+
+        File.Move(dataOut + ".tmp", dataOut, true);
+        File.Move(indexOut + ".tmp", indexOut, true);
+        File.Move(typesOut + ".tmp", typesOut, true);
     }
 
     // ---- ClassicUO's buff table ----

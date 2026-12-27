@@ -244,7 +244,7 @@ public static class PatchUpdater
                 changed = true;
             }
 
-            // Own art (2026-12-18): our images appended to copies of the stock archives, our item entries, buff icons.
+            // Own art: our images appended to copies of the stock archives, our item entries, buff icons.
             if (root.TryGetProperty("art", out var art))
             {
                 var problem = ApplyArt(art, uoDirectory, output, keep, overrides, ClientFolder(config, baseDirectory), log, ref changed, made);
@@ -261,7 +261,8 @@ public static class PatchUpdater
 
         // Maps the patch no longer changes go back to the stock files.
         foreach (var pattern in (ReadOnlySpan<string>)
-                 ["statics*.mul", "staidx*.mul", "map*LegacyMUL.uop", "artLegacyMUL.uop", "gumpartLegacyMUL.uop", "tiledata.mul", "animdata.mul"])
+                 ["statics*.mul", "staidx*.mul", "map*LegacyMUL.uop", "artLegacyMUL.uop", "gumpartLegacyMUL.uop", "tiledata.mul", "animdata.mul",
+                  YggdrasilArtFiles.CreatureDataName, YggdrasilArtFiles.CreatureIndexName, YggdrasilArtFiles.CreatureTypesName])
         {
             foreach (var stale in Directory.GetFiles(output, pattern))
             {
@@ -369,7 +370,7 @@ public static class PatchUpdater
             changed = true;
         }
 
-        // Spell effect animations (2026-12-23).
+        // Spell effect animations.
         if (art.TryGetProperty("animdata", out var anim))
         {
             const string name = "animdata.mul";
@@ -411,6 +412,15 @@ public static class PatchUpdater
             }
         }
 
+        if (art.TryGetProperty("creatures", out var creatures))
+        {
+            var problem = ApplyCreatures(creatures, uoDirectory, output, keep, overrides, log, ref changed, made);
+            if (problem != null)
+            {
+                return problem;
+            }
+        }
+
         var icons = new Dictionary<int, int>();
         foreach (var buff in art.GetProperty("buffIcons").EnumerateArray())
         {
@@ -436,6 +446,88 @@ public static class PatchUpdater
                     changed = true;
                 }
             }
+        }
+
+        return null;
+    }
+
+    // The shard's own creatures: three files that belong together, so they are made together.
+    private static string ApplyCreatures(
+        JsonElement creatures, string uoDirectory, string output, HashSet<string> keep,
+        List<(string Name, string Path)> overrides, TextWriter log, ref bool changed, Made made
+    )
+    {
+        string[] names = [YggdrasilArtFiles.CreatureDataName, YggdrasilArtFiles.CreatureIndexName, YggdrasilArtFiles.CreatureTypesName];
+        var stock = creatures.GetProperty("stock");
+        var result = creatures.GetProperty("result");
+        var current = Array.TrueForAll(
+            names,
+            name => File.Exists(Path.Combine(output, name)) && Sha256(Path.Combine(output, name)) == result.GetProperty(name).GetString()
+        );
+
+        if (!current)
+        {
+            var stockPaths = new string[names.Length];
+            var sameStock = true;
+            for (var i = 0; i < names.Length; i++)
+            {
+                stockPaths[i] = FindFile(uoDirectory, names[i]);
+                if (stockPaths[i] == null)
+                {
+                    return $"{names[i]} is missing from {uoDirectory}.";
+                }
+
+                sameStock &= made.Stock(names[i], stockPaths[i]) == stock.GetProperty(names[i]).GetString();
+            }
+
+            if (sameStock || !Array.TrueForAll(names, made.IsCurrent))
+            {
+                var bodies = new List<(int, List<(int, byte[])>)>();
+                foreach (var body in creatures.GetProperty("bodies").EnumerateArray())
+                {
+                    var blocks = new List<(int, byte[])>();
+                    foreach (var block in body.GetProperty("blocks").EnumerateArray())
+                    {
+                        blocks.Add((block.GetProperty("id").GetInt32(), block.GetProperty("data").GetBytesFromBase64()));
+                    }
+
+                    bodies.Add((body.GetProperty("id").GetInt32(), blocks));
+                }
+
+                try
+                {
+                    YggdrasilArtFiles.PatchCreatures(stockPaths[0], stockPaths[1], stockPaths[2], output, bodies);
+                }
+                catch (InvalidDataException e) when (!sameStock)
+                {
+                    // A newer game took the number: everything else still works, so only the creatures are left out.
+                    log.WriteLine($"The shard's own creatures won't show with your version of the game: {e.Message}");
+                    return null;
+                }
+
+                foreach (var name in names)
+                {
+                    var path = Path.Combine(output, name);
+                    if (!sameStock)
+                    {
+                        made.Remember(name, path);
+                    }
+                    else if (Sha256(path) != result.GetProperty(name).GetString())
+                    {
+                        File.Delete(path);
+                        return $"The patched {name} came out different from the shard's.";
+                    }
+                }
+
+                log.WriteLine("Added the shard's own creatures.");
+                changed = true;
+            }
+        }
+
+        foreach (var name in names)
+        {
+            keep.Add(name);
+            overrides.Add((name, Path.Combine(output, name)));
         }
 
         return null;

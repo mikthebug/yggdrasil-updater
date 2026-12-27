@@ -14,6 +14,7 @@ What the shard is, and how to get an invitation: https://yggdrasil.home.mikthebu
 
 - Ultima Online, the Classic Client, from https://uo.com/client-download/ and fully updated. No game files are included here.
 - ClassicUO, from https://www.classicuo.eu/
+- About 1 GB of free disk space for the changed copies (they take about 550 MB).
 
 ## How to use it
 
