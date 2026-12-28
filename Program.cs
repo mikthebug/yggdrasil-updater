@@ -34,7 +34,7 @@ public static class Program
             }
         }
 
-        Console.WriteLine("Yggdrasil updater 1.0.2");
+        Console.WriteLine("Yggdrasil updater 1.0.3");
         if (!File.Exists(configPath))
         {
             return Finish($"{configPath} is missing. It comes with the updater.", 1, wait);
@@ -64,7 +64,7 @@ public static class Program
                 Console.WriteLine(problem);
             }
 
-            return Finish("Nothing was changed. Ask the shard's staff if this keeps happening.", 1, wait);
+            return Finish("Nothing was changed. There may be a newer updater: https://github.com/mikthebug/yggdrasil-updater/releases/latest If not, ask the shard's staff.", 1, wait);
         }
 
         Console.WriteLine(result.Changed

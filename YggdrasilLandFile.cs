@@ -183,7 +183,33 @@ public sealed class YggdrasilLandFile : IDisposable
         return true;
     }
 
-    public void ClearPaint() => _painted.Clear();
+    public void ClearPaint()
+    {
+        _painted.Clear();
+        _heights.Clear();
+    }
+
+    private readonly Dictionary<int, sbyte> _heights = new();
+
+    // Sets the height of a tile's north corner. The stock height clears the change.
+    public bool SetHeight(int x, int y, int z)
+    {
+        if (!InMap(x, y) || z is < sbyte.MinValue or > sbyte.MaxValue)
+        {
+            return false;
+        }
+
+        if (Stock(x, y).Z == z)
+        {
+            _heights.Remove(TileIndex(x, y));
+        }
+        else
+        {
+            _heights[TileIndex(x, y)] = (sbyte)z;
+        }
+
+        return true;
+    }
 
     // The stock file byte for byte, with the painted tiles' art written over it.
     public void Write(Stream output)
@@ -196,6 +222,12 @@ public sealed class YggdrasilLandFile : IDisposable
             output.Position = FileOffset(index);
             BinaryPrimitives.WriteUInt16LittleEndian(art, (ushort)value);
             output.Write(art);
+        }
+
+        foreach (var (index, z) in _heights)
+        {
+            output.Position = FileOffset(index) + 2;
+            output.WriteByte((byte)z);
         }
     }
 

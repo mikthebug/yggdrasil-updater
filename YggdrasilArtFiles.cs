@@ -115,7 +115,10 @@ public static class YggdrasilArtFiles
 
     // Copies the stock archive to outPath and appends the entries (uncompressed) as one more block. Names already in
     // the archive are refused, so a stock image is never shadowed.
-    public static void AppendUop(string stockPath, string outPath, IReadOnlyList<(string Name, byte[] Data)> entries)
+    // lengths: the entries' sizes unpacked, when they come zlib-packed.
+    public static void AppendUop(
+        string stockPath, string outPath, IReadOnlyList<(string Name, byte[] Data)> entries, IReadOnlyList<int> lengths = null
+    )
     {
         var temp = outPath + ".tmp";
         File.Copy(stockPath, temp, true);
@@ -167,10 +170,10 @@ public static class YggdrasilArtFiles
                 BinaryPrimitives.WriteInt64LittleEndian(e, offsets[i]);
                 BinaryPrimitives.WriteInt32LittleEndian(e[8..], 0);       // header length
                 BinaryPrimitives.WriteInt32LittleEndian(e[12..], length); // compressed
-                BinaryPrimitives.WriteInt32LittleEndian(e[16..], length); // decompressed
+                BinaryPrimitives.WriteInt32LittleEndian(e[16..], lengths?[i] ?? length); // decompressed
                 BinaryPrimitives.WriteUInt64LittleEndian(e[20..], Hash(entries[i].Name));
                 BinaryPrimitives.WriteUInt32LittleEndian(e[28..], Adler32(entries[i].Data));
-                BinaryPrimitives.WriteInt16LittleEndian(e[32..], 0);      // not compressed
+                BinaryPrimitives.WriteInt16LittleEndian(e[32..], (short)(lengths == null ? 0 : 1)); // 1: zlib
             }
 
             stream.Write(buffer);
@@ -188,6 +191,11 @@ public static class YggdrasilArtFiles
 
         File.Move(temp, outPath, true);
     }
+
+    // MultiCollection.uop: house foundations.
+    public const string MultiFile = "MultiCollection.uop";
+
+    public static string MultiName(int id) => $"build/multicollection/{id:D6}.bin";
 
     private static uint Adler32(ReadOnlySpan<byte> data)
     {

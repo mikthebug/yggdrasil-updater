@@ -262,6 +262,7 @@ public static class PatchUpdater
         // Maps the patch no longer changes go back to the stock files.
         foreach (var pattern in (ReadOnlySpan<string>)
                  ["statics*.mul", "staidx*.mul", "map*LegacyMUL.uop", "artLegacyMUL.uop", "gumpartLegacyMUL.uop", "tiledata.mul", "animdata.mul",
+                  YggdrasilArtFiles.MultiFile,
                   YggdrasilArtFiles.CreatureDataName, YggdrasilArtFiles.CreatureIndexName, YggdrasilArtFiles.CreatureTypesName])
         {
             foreach (var stale in Directory.GetFiles(output, pattern))
@@ -418,6 +419,50 @@ public static class PatchUpdater
             if (problem != null)
             {
                 return problem;
+            }
+        }
+
+        // House foundations of the shard's own sizes.
+        if (art.TryGetProperty("multis", out var multis))
+        {
+            const string name = YggdrasilArtFiles.MultiFile;
+            var path = Path.Combine(output, name);
+            var wanted = multis.GetProperty("result").GetString();
+            keep.Add(name);
+            overrides.Add((name, path));
+            if (!File.Exists(path) || Sha256(path) != wanted)
+            {
+                var stockPath = FindFile(uoDirectory, name);
+                if (stockPath == null)
+                {
+                    return $"{name} is missing from {uoDirectory}.";
+                }
+
+                var sameStock = made.Stock(name, stockPath) == multis.GetProperty("stock").GetString();
+                if (sameStock || !made.IsCurrent(name))
+                {
+                    var entries = new List<(string, byte[])>();
+                    var lengths = new List<int>();
+                    foreach (var entry in multis.GetProperty("entries").EnumerateArray())
+                    {
+                        entries.Add((YggdrasilArtFiles.MultiName(entry.GetProperty("id").GetInt32()), entry.GetProperty("data").GetBytesFromBase64()));
+                        lengths.Add(entry.GetProperty("length").GetInt32());
+                    }
+
+                    YggdrasilArtFiles.AppendUop(stockPath, path, entries, lengths);
+                    if (!sameStock)
+                    {
+                        made.Remember(name, path);
+                    }
+                    else if (Sha256(path) != wanted)
+                    {
+                        File.Delete(path);
+                        return $"The patched {name} came out different from the shard's.";
+                    }
+
+                    log.WriteLine($"Added the shard's house foundations to {name}.");
+                    changed = true;
+                }
             }
         }
 
@@ -628,7 +673,7 @@ public static class PatchUpdater
 
             try
             {
-                if (kind == "Land")
+                if (kind is "Land" or "Height")
                 {
                     continue; // ApplyLand
                 }
@@ -673,12 +718,23 @@ public static class PatchUpdater
         var missed = 0;
         foreach (var e in edits.EnumerateArray())
         {
-            if (e.GetProperty("kind").GetString() != "Land")
+            var kind = e.GetProperty("kind").GetString();
+            var at = e.GetProperty("at");
+            if (kind == "Height")
+            {
+                if (!land.SetHeight(at[0].GetInt32(), at[1].GetInt32(), at[2].GetInt32()))
+                {
+                    missed++;
+                }
+
+                continue;
+            }
+
+            if (kind != "Land")
             {
                 continue;
             }
 
-            var at = e.GetProperty("at");
             if (!land.Paint(at[0].GetInt32(), at[1].GetInt32(), ParseArt(e.GetProperty("art").GetString())))
             {
                 missed++;
