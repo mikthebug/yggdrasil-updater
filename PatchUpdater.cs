@@ -262,7 +262,7 @@ public static class PatchUpdater
         // Maps the patch no longer changes go back to the stock files.
         foreach (var pattern in (ReadOnlySpan<string>)
                  ["statics*.mul", "staidx*.mul", "map*LegacyMUL.uop", "artLegacyMUL.uop", "gumpartLegacyMUL.uop", "tiledata.mul", "animdata.mul",
-                  YggdrasilArtFiles.MultiFile,
+                  YggdrasilArtFiles.MultiFile, YggdrasilArtFiles.EquipmentFile,
                   YggdrasilArtFiles.CreatureDataName, YggdrasilArtFiles.CreatureIndexName, YggdrasilArtFiles.CreatureTypesName])
         {
             foreach (var stale in Directory.GetFiles(output, pattern))
@@ -309,13 +309,16 @@ public static class PatchUpdater
         made ??= Made.Load(output, "");
         var stock = art.GetProperty("stock");
         var result = art.GetProperty("result");
+        var hasComposed = art.TryGetProperty("composed", out var composed);
         foreach (var file in result.EnumerateObject())
         {
             var name = file.Name;
             var path = Path.Combine(output, name);
+            var composes = hasComposed && composed.GetProperty("result").TryGetProperty(name, out _);
+            var wanted = composes ? composed.GetProperty("result").GetProperty(name).GetString() : file.Value.GetString();
             keep.Add(name);
             overrides.Add((name, path));
-            if (File.Exists(path) && Sha256(path) == file.Value.GetString())
+            if (File.Exists(path) && Sha256(path) == wanted)
             {
                 continue;
             }
@@ -354,6 +357,19 @@ public static class PatchUpdater
                     entries.Add((gumps ? YggdrasilArtFiles.GumpName(id) : YggdrasilArtFiles.ArtName(id), entry.GetProperty("data").GetBytesFromBase64()));
                 }
 
+                if (composes)
+                {
+                    try
+                    {
+                        entries.AddRange(gumps ? ComposeGumps(composed, stockPath) : ComposeItems(composed, stockPath));
+                    }
+                    catch (InvalidDataException e) when (!sameStock)
+                    {
+                        // Another version of the game: everything else still works.
+                        log.WriteLine($"Some of the shard's pictures won't show with your version of the game: {e.Message}");
+                    }
+                }
+
                 YggdrasilArtFiles.AppendUop(stockPath, path, entries);
             }
 
@@ -361,7 +377,7 @@ public static class PatchUpdater
             {
                 made.Remember(name, path);
             }
-            else if (Sha256(path) != file.Value.GetString())
+            else if (Sha256(path) != wanted)
             {
                 File.Delete(path);
                 return $"The patched {name} came out different from the shard's.";
@@ -369,6 +385,15 @@ public static class PatchUpdater
 
             log.WriteLine($"Added the shard's art to {name}.");
             changed = true;
+        }
+
+        if (hasComposed && composed.TryGetProperty("equipment", out var equipment))
+        {
+            var problem = ApplyEquipment(equipment, uoDirectory, output, keep, overrides, log, ref changed, made);
+            if (problem != null)
+            {
+                return problem;
+            }
         }
 
         // Spell effect animations.
@@ -493,6 +518,81 @@ public static class PatchUpdater
             }
         }
 
+        return null;
+    }
+
+    // Pictures put together from the player's own files.
+    private static List<(string, byte[])> ComposeItems(JsonElement composed, string stockPath)
+    {
+        var copies = new List<(int, int)>();
+        foreach (var copy in composed.GetProperty("copies").EnumerateArray())
+        {
+            copies.Add((copy.GetProperty("id").GetInt32(), copy.GetProperty("from").GetInt32()));
+        }
+
+        return YggdrasilArtFiles.ComposeItems(stockPath, copies);
+    }
+
+    private static List<(string, byte[])> ComposeGumps(JsonElement composed, string stockPath)
+    {
+        var overlays = new List<(int, int, int, int, byte[])>();
+        foreach (var o in composed.GetProperty("overlays").EnumerateArray())
+        {
+            overlays.Add((
+                o.GetProperty("id").GetInt32(), o.GetProperty("under").GetInt32(), o.GetProperty("x").GetInt32(),
+                o.GetProperty("y").GetInt32(), o.GetProperty("data").GetBytesFromBase64()
+            ));
+        }
+
+        return YggdrasilArtFiles.ComposeGumps(stockPath, overlays);
+    }
+
+    private static string ApplyEquipment(
+        JsonElement equipment, string uoDirectory, string output, HashSet<string> keep,
+        List<(string Name, string Path)> overrides, TextWriter log, ref bool changed, Made made
+    )
+    {
+        const string name = YggdrasilArtFiles.EquipmentFile;
+        var path = Path.Combine(output, name);
+        var wanted = equipment.GetProperty("result").GetString();
+        keep.Add(name);
+        overrides.Add((name, path));
+        if (File.Exists(path) && Sha256(path) == wanted)
+        {
+            return null;
+        }
+
+        var stockPath = FindFile(uoDirectory, name);
+        if (stockPath == null)
+        {
+            return $"{name} is missing from {uoDirectory}.";
+        }
+
+        var sameStock = made.Stock(name, stockPath) == equipment.GetProperty("stock").GetString();
+        if (!sameStock && made.IsCurrent(name))
+        {
+            return null;
+        }
+
+        var lines = new List<string>();
+        foreach (var line in equipment.GetProperty("lines").EnumerateArray())
+        {
+            lines.Add(line.GetString());
+        }
+
+        YggdrasilArtFiles.PatchEquipment(stockPath, path, lines);
+        if (!sameStock)
+        {
+            made.Remember(name, path);
+        }
+        else if (Sha256(path) != wanted)
+        {
+            File.Delete(path);
+            return $"The patched {name} came out different from the shard's.";
+        }
+
+        log.WriteLine($"Added the shard's clothes to {name}.");
+        changed = true;
         return null;
     }
 

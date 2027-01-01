@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 
 namespace Server.Yggdrasil.MapPatch;
@@ -14,6 +15,9 @@ namespace Server.Yggdrasil.MapPatch;
 // - tiledata.mul: one 41-byte item entry per new item, written in place.
 // - animdata.mul: one 68-byte entry per animation (spell effects), written in place.
 // - anim.mul, anim.idx and mobtypes.txt: creatures of our own, all added at the end.
+// - Pictures put together from the player's own: the patch carries only the number of the game's picture and
+//   what we add to it, never the game's picture itself.
+// - Equipconv.def: our lines added at the end.
 // - ClassicUO's buff table (Data/Client/buff.txt): the client's own 189 icons, then ours.
 public static class YggdrasilArtFiles
 {
@@ -192,6 +196,157 @@ public static class YggdrasilArtFiles
         File.Move(temp, outPath, true);
     }
 
+    // One entry of the archive, unpacked as the client does it: 0 plain, 1 zlib, 3 zlib over Mythic's own packing.
+    public static byte[] ReadUop(Stream stream, string name)
+    {
+        var wanted = Hash(name);
+        Span<byte> head = stackalloc byte[28];
+        stream.Position = 0;
+        stream.ReadExactly(head);
+        var next = BinaryPrimitives.ReadInt64LittleEndian(head[12..]);
+        Span<byte> blockHead = stackalloc byte[12];
+        while (next != 0)
+        {
+            stream.Position = next;
+            stream.ReadExactly(blockHead);
+            next = BinaryPrimitives.ReadInt64LittleEndian(blockHead[4..]);
+            var block = new byte[BinaryPrimitives.ReadInt32LittleEndian(blockHead) * UopEntrySize];
+            stream.ReadExactly(block);
+            for (var at = 0; at < block.Length; at += UopEntrySize)
+            {
+                var e = block.AsSpan(at, UopEntrySize);
+                var offset = BinaryPrimitives.ReadInt64LittleEndian(e);
+                if (offset == 0 || BinaryPrimitives.ReadUInt64LittleEndian(e[20..]) != wanted)
+                {
+                    continue;
+                }
+
+                var data = new byte[BinaryPrimitives.ReadInt32LittleEndian(e[12..])];
+                stream.Position = offset + BinaryPrimitives.ReadInt32LittleEndian(e[8..]);
+                stream.ReadExactly(data);
+                var packing = BinaryPrimitives.ReadInt16LittleEndian(e[32..]);
+                if (packing == 0)
+                {
+                    return data;
+                }
+
+                if (packing is not (1 or 3))
+                {
+                    throw new InvalidDataException($"{name} is packed in a way this program doesn't know.");
+                }
+
+                using var zlib = new ZLibStream(new MemoryStream(data), CompressionMode.Decompress);
+                using var plain = new MemoryStream();
+                zlib.CopyTo(plain);
+                return packing == 1 ? plain.ToArray() : UnpackMythic(plain.ToArray());
+            }
+        }
+
+        throw new InvalidDataException($"{name} is not in the archive.");
+    }
+
+    // Move-to-front, then the block sort the client uses.
+    private static byte[] UnpackMythic(byte[] packed)
+    {
+        const int Tables = 1024;
+        if (packed.Length < Tables + 5)
+        {
+            throw new InvalidDataException("A packed picture is too short.");
+        }
+
+        var recent = new byte[256];
+        for (var i = 0; i < 256; i++)
+        {
+            recent[i] = (byte)i;
+        }
+
+        var data = new byte[packed.Length - 4];
+        for (var i = 0; i < data.Length; i++)
+        {
+            var index = packed[i + 4];
+            var value = recent[index];
+            Array.Copy(recent, 0, recent, 1, index);
+            recent[0] = value;
+            data[i] = value;
+        }
+
+        var counts = new int[256];
+        var length = 0L;
+        var used = 0;
+        for (var i = 0; i < 256; i++)
+        {
+            counts[i] = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(i * 4));
+            if (counts[i] < 0)
+            {
+                throw new InvalidDataException("A packed picture is damaged.");
+            }
+
+            length += counts[i];
+            used += counts[i] > 0 ? 1 : 0;
+        }
+
+        if (length > 64 * 1024 * 1024)
+        {
+            throw new InvalidDataException("A packed picture is damaged.");
+        }
+
+        // The most frequent value first; of two as frequent, the lower one.
+        var order = new int[256];
+        for (var i = 0; i < 256; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (a, b) => counts[a] != counts[b] ? counts[b].CompareTo(counts[a]) : a.CompareTo(b));
+
+        var symbols = new byte[256];
+        for (var i = 0; i < 256; i++)
+        {
+            symbols[i] = (byte)i;
+        }
+
+        var from = new int[256];
+        var to = new int[256];
+        var start = 0;
+        for (var i = 0; i < used; i++)
+        {
+            var symbol = order[i];
+            symbols[data[Tables + start]] = (byte)symbol;
+            from[symbol] = start + 1;
+            start += counts[symbol];
+            to[symbol] = start;
+        }
+
+        var result = new byte[length];
+        var left = used;
+        var current = symbols[0];
+        for (var i = 0; i < result.Length; i++)
+        {
+            result[i] = current;
+            if (from[current] >= to[current])
+            {
+                if (left > 0)
+                {
+                    left--;
+                    Array.Copy(symbols, 1, symbols, 0, left);
+                    current = symbols[0];
+                }
+
+                continue;
+            }
+
+            var index = data[Tables + from[current]++];
+            if (index != 0)
+            {
+                Array.Copy(symbols, 1, symbols, 0, index);
+                symbols[index] = current;
+                current = symbols[0];
+            }
+        }
+
+        return result;
+    }
+
     // MultiCollection.uop: house foundations.
     public const string MultiFile = "MultiCollection.uop";
 
@@ -290,6 +445,17 @@ public static class YggdrasilArtFiles
     // line (colour, count) runs covering the whole width.
     public static byte[] EncodeGump(int width, int height, ReadOnlySpan<byte> rgba)
     {
+        var pixels = new ushort[width * height];
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            pixels[i] = Pixel(rgba, width, i % width, i / width);
+        }
+
+        return EncodeGump(width, height, pixels);
+    }
+
+    private static byte[] EncodeGump(int width, int height, ushort[] pixels)
+    {
         var runs = new List<(ushort Colour, ushort Count)>[height];
         for (var y = 0; y < height; y++)
         {
@@ -297,9 +463,9 @@ public static class YggdrasilArtFiles
             var x = 0;
             while (x < width)
             {
-                var c = Pixel(rgba, width, x, y);
+                var c = pixels[y * width + x];
                 var start = x;
-                while (x < width && Pixel(rgba, width, x, y) == c)
+                while (x < width && pixels[y * width + x] == c)
                 {
                     x++;
                 }
@@ -336,6 +502,110 @@ public static class YggdrasilArtFiles
         }
 
         return bytes;
+    }
+
+    // A gump of the game's with a smaller picture of ours laid on it.
+    public static byte[] OverlayGump(byte[] under, byte[] over, int left, int top)
+    {
+        var (width, height, pixels) = DecodeGump(under);
+        var (w, h, ours) = DecodeGump(over);
+        for (var y = 0; y < h; y++)
+        {
+            for (var x = 0; x < w; x++)
+            {
+                if (ours[y * w + x] != 0 && x + left >= 0 && x + left < width && y + top >= 0 && y + top < height)
+                {
+                    pixels[(y + top) * width + x + left] = ours[y * w + x];
+                }
+            }
+        }
+
+        return EncodeGump(width, height, pixels);
+    }
+
+    public static (int Width, int Height, ushort[] Pixels) DecodeGump(byte[] gump)
+    {
+        var width = BinaryPrimitives.ReadInt32LittleEndian(gump);
+        var height = BinaryPrimitives.ReadInt32LittleEndian(gump.AsSpan(4));
+        if (width is <= 0 or > 4096 || height is <= 0 or > 4096)
+        {
+            throw new InvalidDataException("A gump has no size.");
+        }
+
+        var pixels = new ushort[width * height];
+        for (var y = 0; y < height; y++)
+        {
+            var p = 8 + BinaryPrimitives.ReadInt32LittleEndian(gump.AsSpan(8 + y * 4)) * 4;
+            for (var x = 0; x < width && p + 4 <= gump.Length; p += 4)
+            {
+                var run = Math.Min(BinaryPrimitives.ReadUInt16LittleEndian(gump.AsSpan(p + 2)), width - x);
+                if (run == 0)
+                {
+                    break;
+                }
+
+                pixels.AsSpan(y * width + x, run).Fill(BinaryPrimitives.ReadUInt16LittleEndian(gump.AsSpan(p)));
+                x += run;
+            }
+        }
+
+        return (width, height, pixels);
+    }
+
+    // Our lines at the end of the game's own Equipconv.def.
+    public static void PatchEquipment(string stockPath, string outPath, IReadOnlyList<string> lines)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(File.ReadAllBytes(stockPath));
+        foreach (var line in lines)
+        {
+            stream.Write("\r\n"u8);
+            stream.Write(Encoding.ASCII.GetBytes(line));
+        }
+
+        stream.Write("\r\n"u8);
+        File.WriteAllBytes(outPath + ".tmp", stream.ToArray());
+        File.Move(outPath + ".tmp", outPath, true);
+    }
+
+    public const string EquipmentFile = "Equipconv.def";
+
+    public static List<(string Name, byte[] Data)> ComposeItems(string stockPath, IReadOnlyList<(int Id, int From)> copies)
+    {
+        var entries = new List<(string, byte[])>(copies.Count);
+        if (copies.Count > 0)
+        {
+            using var stream = File.OpenRead(stockPath);
+            foreach (var (id, from) in copies)
+            {
+                entries.Add((ArtName(id), ReadUop(stream, ArtName(from))));
+            }
+        }
+
+        return entries;
+    }
+
+    public static List<(string Name, byte[] Data)> ComposeGumps(
+        string stockPath, IReadOnlyList<(int Id, int Under, int X, int Y, byte[] Data)> overlays
+    )
+    {
+        var entries = new List<(string, byte[])>(overlays.Count);
+        if (overlays.Count > 0)
+        {
+            using var stream = File.OpenRead(stockPath);
+            var under = new Dictionary<int, byte[]>();
+            foreach (var (id, number, x, y, data) in overlays)
+            {
+                if (!under.TryGetValue(number, out var gump))
+                {
+                    under[number] = gump = ReadUop(stream, GumpName(number));
+                }
+
+                entries.Add((GumpName(id), OverlayGump(gump, data, x, y)));
+            }
+        }
+
+        return entries;
     }
 
     private static ushort Pixel(ReadOnlySpan<byte> rgba, int width, int x, int y)

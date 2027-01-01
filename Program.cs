@@ -34,7 +34,7 @@ public static class Program
             }
         }
 
-        Console.WriteLine("Yggdrasil updater 1.0.3");
+        Console.WriteLine("Yggdrasil updater 1.0.4");
         if (!File.Exists(configPath))
         {
             return Finish($"{configPath} is missing. It comes with the updater.", 1, wait);
